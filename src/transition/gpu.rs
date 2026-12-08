@@ -331,6 +331,7 @@ impl ShatterTransitionRenderer {
                             ),
                             timestamp_writes: None,
                             occlusion_query_set: None,
+                            multiview_mask: None,
                         });
                     render_pass.set_pipeline(&ctx.shatter_pipeline);
                     render_pass.set_bind_group(0, &buffers.shatter_bind_group, &[shatter_offset]);
@@ -566,7 +567,7 @@ fn try_panel_dimensions(
 }
 
 fn init_gpu_context() -> Result<GpuContext, TransitionError> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (adapter, used_fallback_adapter) = request_adapter(&instance)?;
     if used_fallback_adapter {
         warn!("hardware adapter unavailable; using fallback adapter");
@@ -576,6 +577,8 @@ fn init_gpu_context() -> Result<GpuContext, TransitionError> {
         label: Some("shatter-device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor::default(),
+        experimental_features: wgpu::ExperimentalFeatures::default(),
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
     }))?;
@@ -592,8 +595,8 @@ fn init_gpu_context() -> Result<GpuContext, TransitionError> {
         });
     let shatter_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shatter-pipeline-layout"),
-        bind_group_layouts: &[&shatter_bind_group_layout],
-        push_constant_ranges: &[],
+        bind_group_layouts: &[Some(&shatter_bind_group_layout)],
+        immediate_size: 0,
     });
     let shatter_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shatter-shader"),
@@ -625,13 +628,13 @@ fn init_gpu_context() -> Result<GpuContext, TransitionError> {
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::Less,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     });
 
@@ -647,8 +650,8 @@ fn init_gpu_context() -> Result<GpuContext, TransitionError> {
         });
     let quantize_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("quantize-pipeline-layout"),
-        bind_group_layouts: &[&quantize_bind_group_layout],
-        push_constant_ranges: &[],
+        bind_group_layouts: &[Some(&quantize_bind_group_layout)],
+        immediate_size: 0,
     });
     let quantize_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quantize-shader"),
@@ -741,6 +744,7 @@ fn create_rgba_texture(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -863,6 +867,7 @@ fn create_render_buffers(
         format: wgpu::TextureFormat::Depth32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -980,6 +985,7 @@ fn request_adapter(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, bool), T
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
         compatible_surface: None,
+        apply_limit_buckets: false,
     }));
     if let Ok(adapter) = preferred {
         return Ok((adapter, false));
@@ -989,6 +995,7 @@ fn request_adapter(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, bool), T
         power_preference: wgpu::PowerPreference::LowPower,
         force_fallback_adapter: true,
         compatible_surface: None,
+        apply_limit_buckets: false,
     }));
     let adapter = fallback?;
     Ok((adapter, true))
@@ -1037,7 +1044,7 @@ fn map_staging_chunk(
     });
 
     device
-        .poll(wgpu::PollType::wait())
+        .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|error| TransitionError::GpuRuntime {
             source: Box::new(error),
         })?;
@@ -1051,7 +1058,11 @@ fn map_staging_chunk(
             source: Box::new(error),
         })?;
 
-    let mapped = slice.get_mapped_range();
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| TransitionError::GpuRuntime {
+            source: Box::new(error),
+        })?;
     let chunk_len = usize::try_from(chunk_bytes).expect("chunk_bytes fits usize");
     let bytes = mapped[..chunk_len].to_vec();
     drop(mapped);
